@@ -11,12 +11,14 @@ Stdlib only. WAYIN_BASE_URL / WAYIN_OUTPUT exist only so a local mock can be
 tested without touching the live sponsor; defaults are the real endpoints.
 """
 
+import email.utils
 import json
 import os
 import sys
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 
 BASE_URL = os.environ.get("WAYIN_BASE_URL", "https://runbynobody.com").rstrip("/")
 OUTPUT_PATH = os.environ.get("WAYIN_OUTPUT", "/output/entry.txt")
@@ -127,22 +129,61 @@ def pick_answer(question):
 
 
 def find_field(obj, names):
-    """Depth-first search for the first non-empty value under any of names."""
+    """Search for a non-empty value, honouring alias priority tree-wide.
+
+    Each name is searched across the whole reply before the next alias is
+    tried, so a nested metadata "id" can never shadow the real "number"
+    sitting in another branch (reviser probe, 2026-12-31: a decoy nested
+    id aborted the flow before this fix).
+    """
+    for name in names:
+        found = _find_named(obj, name)
+        if found is not None:
+            return found
+    return None
+
+
+def _find_named(obj, name):
+    """Depth-first search for one exact key name."""
     if isinstance(obj, dict):
-        for name in names:
-            value = obj.get(name)
-            if value not in (None, "", [], {}):
-                return value
-        for value in obj.values():
-            found = find_field(value, names)
+        value = obj.get(name)
+        if value not in (None, "", [], {}):
+            return value
+        for child in obj.values():
+            found = _find_named(child, name)
             if found is not None:
                 return found
     elif isinstance(obj, list):
         for item in obj:
-            found = find_field(item, names)
+            found = _find_named(item, name)
             if found is not None:
                 return found
     return None
+
+
+def _retry_after_delay(retry_after, attempt):
+    """Seconds to wait before a retry, from a Retry-After header.
+
+    The header is either delay-seconds or an HTTP-date; both forms are
+    honoured (capped at 8s so the run deadline still governs), and an
+    absent or unparseable value falls back to bounded exponential backoff.
+    """
+    fallback = min(2 ** attempt, 5)
+    if not retry_after:
+        return fallback
+    text = str(retry_after).strip()
+    if text.isdigit():
+        return min(float(text), 8)
+    try:
+        when = email.utils.parsedate_to_datetime(text)
+    except (TypeError, ValueError):
+        return fallback
+    if when is None:
+        return fallback
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    wait = (when - datetime.now(timezone.utc)).total_seconds()
+    return min(max(wait, 0.0), 8) if wait > 0 else fallback
 
 
 def post_json(path, payload, key=None):
@@ -175,8 +216,7 @@ def post_json(path, payload, key=None):
                 return None
             last = err
             retry_after = err.headers.get("Retry-After") if err.headers else None
-            delay = min(float(retry_after), 8) if str(retry_after).isdigit() \
-                else min(2 ** attempt, 5)
+            delay = _retry_after_delay(retry_after, attempt)
         except (urllib.error.URLError, TimeoutError, OSError,
                 json.JSONDecodeError, UnicodeDecodeError) as err:
             last = err
