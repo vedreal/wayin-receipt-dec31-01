@@ -171,3 +171,32 @@ the place — exactly what the receipt needs.
   written exactly as returned regardless, per the sponsor's rule, since
   the receipt format (one quoted sentence, two scores, a number) is
   designed to fit.
+
+## Reviser test log (2026-12-31, mock only, no live POST)
+
+- Re-ran `mock_test.py`: ALL MOCK TESTS PASSED (happy exact receipt,
+  flaky 503/500, malformed JSON, slow reply, permanent-500 honest
+  fallback, 6/6 question routes).
+- Extra probe (local mock, 6 scenarios): unicode/quoted receipt written
+  byte-exact; receipt nested under result.exchange found; receipt
+  already in the first reply returned without a second call; 429 with
+  `Retry-After: 1` honoured (1.6s); missing key still attempts the
+  answer unauthenticated (real sponsor would likely 401 — accepted,
+  since retrying call 1 could duplicate the pitch).
+- Bug found by probe: a decoy nested `meta.id` shadowed the real nested
+  `data.number`, aborting the flow with "unexpected number value".
+  Fix 1: `find_field` now honours alias priority across the whole tree
+  (each name searched everywhere before the next alias), so `number`
+  anywhere beats `id` anywhere. Probe `nested` now passes.
+- Fix 2: `Retry-After` in HTTP-date form was ignored (digits only).
+  `_retry_after_delay` now parses both forms via
+  `email.utils.parsedate_to_datetime`, capped at 8s, exponential
+  fallback on garbage/past dates. Probe `429date` now waits the capped
+  8s instead of the default backoff.
+- After edits: mock suite + extra probe all pass, `py_compile` clean,
+  test artifacts removed. Pitch/place/line unchanged (no factual error
+  found). Reviser self-score vs rubric: whole receipt 9/10, second
+  score 8.5/10, true/concrete line 9/10, of-a-piece 8.5/10, picture
+  alone 9/10. Remaining risk unchanged: sponsor endpoint behaviour on
+  the grader's second run and first-reply field names, both unverifiable
+  without a live POST.
